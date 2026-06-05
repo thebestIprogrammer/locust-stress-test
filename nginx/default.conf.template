@@ -1,0 +1,57 @@
+# nginx — TLS termination + Basic Auth, so'ng Locust master web UI ga proxy.
+# Bu fayl /etc/nginx/templates/ da; nginx entrypoint ${HTTPS_PORT} ni envsubst bilan almashtiradi.
+# ($host, $request_uri kabi nginx o'zgaruvchilari env'da bo'lmagani uchun tegilmaydi.)
+
+server {
+    listen 80;
+    server_name _;
+
+    # Healthcheck (parolsiz, ichki)
+    location = /healthz {
+        access_log off;
+        add_header Content-Type text/plain;
+        return 200 "ok\n";
+    }
+
+    # Qolgan hammasi HTTPS'ga
+    location / {
+        return 301 https://$host:${HTTPS_PORT}$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name _;
+
+    ssl_certificate     /etc/nginx/certs/locust.crt;
+    ssl_certificate_key /etc/nginx/certs/locust.key;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         HIGH:!aNULL:!MD5;
+    ssl_session_cache   shared:SSL:10m;
+    ssl_session_timeout 10m;
+
+    # Xavfsizlik sarlavhalari
+    add_header X-Frame-Options        "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff"    always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    # Parol bilan himoya (Basic Auth)
+    auth_basic           "Locust — yuklama testi";
+    auth_basic_user_file /etc/nginx/certs/.htpasswd;
+
+    client_max_body_size 50m;
+
+    location / {
+        proxy_pass http://master:8089;
+        proxy_http_version 1.1;
+        # Websocket — Locust jonli statistikasi shu orqali keladi
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;
+    }
+}

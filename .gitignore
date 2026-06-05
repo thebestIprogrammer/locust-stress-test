@@ -1,0 +1,11 @@
+# Sirlar — versiyaga kiritilmaydi
+.env
+certs/
+
+# Natijalar
+reports/*
+!reports/.gitkeep
+
+# Python
+__pycache__/
+*.pyc

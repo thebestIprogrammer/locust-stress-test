@@ -1,0 +1,167 @@
+# Locust — production stack.
+#   Asosiy:   docker compose up -d                      (master + worker + nginx)
+#   Kuzatuv:  docker compose --profile metrics up -d    (+ exporter + prometheus + grafana)
+#
+# Web UI tashqariga FAQAT nginx orqali (TLS + parol) chiqadi; master ichki tarmoqda.
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"          # log fayl hajmi cheklangan (diskni to'ldirmaslik uchun)
+    max-file: "3"
+
+x-locust-image: &locust-image
+  build:
+    context: .
+    args:
+      LOCUST_VERSION: "${LOCUST_VERSION:-2.44.1}"
+  image: locust-prod:${LOCUST_VERSION:-2.44.1}
+
+services:
+  master:
+    <<: *locust-image
+    container_name: locust-master
+    restart: unless-stopped
+    expose:
+      - "8089"               # faqat ichki tarmoq (host'ga ochilmaydi)
+    volumes:
+      - ./locustfiles:/mnt/locust:ro
+      - ./reports:/mnt/reports
+    environment:
+      LOCUST_LOCUSTFILE: "/mnt/locust/${LOCUST_FILE:-locustfile.py}"
+      LOCUST_HOST: "${TARGET_HOST:?.env faylida TARGET_HOST ni belgilang}"
+      LOCUST_LOGLEVEL: "${LOCUST_LOGLEVEL:-INFO}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: --master
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8089/',timeout=3).status==200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    mem_limit: "${MASTER_MEM_LIMIT:-512m}"
+    cpus: "${MASTER_CPUS:-1.0}"
+    stop_grace_period: 10s
+    logging: *default-logging
+    networks: [locust]
+
+  worker:
+    <<: *locust-image
+    restart: unless-stopped
+    depends_on:
+      master:
+        condition: service_healthy
+    volumes:
+      - ./locustfiles:/mnt/locust:ro
+    environment:
+      LOCUST_LOCUSTFILE: "/mnt/locust/${LOCUST_FILE:-locustfile.py}"
+      LOCUST_HOST: "${TARGET_HOST}"
+      LOCUST_LOGLEVEL: "${LOCUST_LOGLEVEL:-INFO}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # container_name YO'Q — `docker compose up -d --scale worker=N` ishlashi uchun.
+    # Bitta worker = ${WORKER_PROCESSES} ta jarayon (ko'p yadrodan foydalanish).
+    command: --worker --master-host master --processes ${WORKER_PROCESSES:-4}
+    mem_limit: "${WORKER_MEM_LIMIT:-1g}"
+    cpus: "${WORKER_CPUS:-2.0}"
+    stop_grace_period: 10s
+    logging: *default-logging
+    networks: [locust]
+
+  nginx:
+    image: nginx:${NGINX_VERSION:-1.30.2-alpine}
+    container_name: locust-nginx
+    restart: unless-stopped
+    depends_on:
+      master:
+        condition: service_healthy
+    ports:
+      - "${HTTPS_PORT:-8443}:443"      # HTTPS (web UI)
+      - "${HTTP_PORT:-8080}:80"        # HTTP -> HTTPS redirect + healthz
+    environment:
+      HTTPS_PORT: "${HTTPS_PORT:-8443}"   # template ichidagi redirect uchun
+    volumes:
+      - ./nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./certs:/etc/nginx/certs:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    mem_limit: "${NGINX_MEM_LIMIT:-64m}"
+    cpus: "${NGINX_CPUS:-0.5}"
+    stop_grace_period: 5s
+    logging: *default-logging
+    networks: [locust]
+
+  # ===== Kuzatuv (ixtiyoriy): docker compose --profile metrics up -d =====
+  exporter:
+    image: containersol/locust_exporter:${EXPORTER_VERSION:-v0.5.2}
+    container_name: locust-exporter
+    restart: unless-stopped
+    profiles: ["metrics"]
+    depends_on:
+      master:
+        condition: service_healthy
+    environment:
+      LOCUST_EXPORTER_URI: "http://master:8089"
+    expose:
+      - "9646"
+    mem_limit: "64m"
+    cpus: "0.25"
+    logging: *default-logging
+    networks: [locust]
+
+  prometheus:
+    image: prom/prometheus:${PROMETHEUS_VERSION:-v3.12.0}
+    container_name: locust-prometheus
+    restart: unless-stopped
+    profiles: ["metrics"]
+    depends_on:
+      - exporter
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=${PROM_RETENTION:-15d}"
+    expose:
+      - "9090"
+    mem_limit: "${PROM_MEM_LIMIT:-256m}"
+    cpus: "0.5"
+    logging: *default-logging
+    networks: [locust]
+
+  grafana:
+    image: grafana/grafana:${GRAFANA_VERSION:-12.4.4}
+    container_name: locust-grafana
+    restart: unless-stopped
+    profiles: ["metrics"]
+    depends_on:
+      - prometheus
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: "${GRAFANA_USER:-admin}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_PASSWORD:?.env faylida GRAFANA_PASSWORD ni belgilang}"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    mem_limit: "${GRAFANA_MEM_LIMIT:-256m}"
+    cpus: "0.5"
+    logging: *default-logging
+    networks: [locust]
+
+volumes:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  locust:
+    driver: bridge

@@ -1,0 +1,10 @@
+# Repo ichida matn fayllar LF bilan saqlanadi (Linux konteynerlari uchun muhim)
+* text=auto eol=lf
+
+# Windows PowerShell skriptlari CRLF bilan qoladi
+*.ps1 text eol=crlf
+
+# Ikkilik (binary) fayllar - tegilmaydi
+*.crt binary
+*.key binary
+*.png binary

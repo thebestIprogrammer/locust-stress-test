@@ -1,0 +1,14 @@
+# Build konteksti — faqat requirements.txt kerak (ssenariylar mount qilinadi).
+.git
+.env
+.env.example
+certs/
+reports/
+monitoring/
+nginx/
+scripts/
+locustfiles/
+**/__pycache__/
+*.pyc
+docker-compose.yml
+README.md
